@@ -103,11 +103,11 @@ Without the app, the server still starts and lists its tools; calls then answer 
 
 ## What the AI can do
 
-62 tools, in groups. They match Dinoctor 0.4.6; update the app (Help, Check for updates) to use the newest ones.
+63 tools, in groups. They match Dinoctor 1.0.0; update the app (Help, Check for updates) to use the newest ones.
 
 - **Start and read**: `open_dinoctor`, `status`, `get_project`, `get_shot`, `go_to`, `how_to`, `directing_guide` (how Dinoctor directs a video: pace, palette, captions, the story inside each shot)
 - **Build the video**: `new_project`, `set_style`, `set_format`, `add_scene`, `add_shot`, `remove`, `move`, `duplicate`, `cut_shot`, `rename_scene`, `edit_project`
-- **Direct a shot**: `set_cast`, `direct_cast`, `set_text`, `set_camera`, `set_light`, `set_place`, `set_keyframes`, `set_transition`, `shot_move` (a whole camera story inside one shot: spotlight, entrance, reveal, orbit, compare; short versions for reels)
+- **Direct a shot**: `set_cast`, `direct_cast`, `set_text`, `set_camera`, `set_light`, `set_place`, `set_keyframes`, `set_length`, `set_transition`, `shot_move` (a whole camera story inside one shot: spotlight, entrance, reveal, orbit, compare; short versions for reels)
 - **Looks and extras**: `add_preset` (hooks, labels, cards, real maps), `set_element` (fog, sparks, light and more), `set_look`, `set_world`, `sound_fx`
 - **See it**: `list_styles`, `library`, `look_at_shot` (a picture of any moment plus a list of problems it found: words off the frame or too small, captions on a face, an empty screen, a shot of only words, so the AI checks its own work)
 - **Script, voice and sound**: `script` (write, read, assign lines), `voices`, `speak`, `own_voice`, `music`, `sound_effects`
@@ -117,7 +117,7 @@ Without the app, the server still starts and lists its tools; calls then answer 
 
 ## Safe by design
 
-- **Nothing paid happens without you.** Tools that would spend credits (AI pictures, ElevenLabs voices, Claude usage for building styles) first answer with the price. They only go ahead when called again with `confirm: true`, and the AI is told to ask you first.
+- **Nothing paid happens without you.** Tools that would spend credits (AI pictures, ElevenLabs voices, Claude usage for building styles) or delete something for good make Dinoctor show its own Allow / Don't allow box, with the price. Nothing goes ahead until you press Allow in the app.
 - **Everything can be undone.** Each change the AI makes is one undo step in Dinoctor, with a note saying what it did.
 - **Local only.** The server only talks to the Dinoctor app on your computer.
 

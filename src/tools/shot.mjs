@@ -22,6 +22,19 @@ export const shotRef = (a, legacy = []) => {
   return {};
 };
 
+// The shot a tool works on. When the call named none it is the shot on screen, found now by its id (so a click on
+// another shot while the tool runs no longer moves the change there), and `onScreen` says which one that was.
+export const pickShot = async (a, legacy = []) => {
+  const id = await shotIdOf(a, legacy);
+  if (id) return { id };
+  const showing = (await page("status")).showing ?? {};
+  return showing.id ? { id: showing.id, onScreen: { id: showing.id, scene: showing.scene, shot: showing.shot } } : { id: undefined };
+};
+// A tool's answer, saying which shot it was done on when the call named none: "the shot on screen" changes whenever the
+// person clicks, so the AI is told where its change landed (deep check A28, 2026-12-22).
+export const namingShot = (out, picked) =>
+  picked?.onScreen && out && typeof out === "object" && !Array.isArray(out) && !Array.isArray(out.content) ? { ...out, on_shot: { ...picked.onScreen, note: "No shot was named, so this was done on the shot on screen. Name the shot (shot_id) to be sure." } } : out;
+
 // The arguments without any of the ways to name a shot.
 export const withoutShot = (a, legacy = []) => {
   const out = { ...a };

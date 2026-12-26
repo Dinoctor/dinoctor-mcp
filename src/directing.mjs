@@ -3,6 +3,13 @@
 // person who only says "make a documentary about X" gets a film directed her way. It is a way of thinking, not a
 // template: every film should still look like its own.
 
+// When to look at a shot: ONE rule, in the same words wherever the AI reads it (the box's brief and review in
+// scripts/claude-director.mjs, this guide, the MCP's opening text, look_at_shot's description and shot_move's answer in
+// src/picker/agent/more.ts; tests/mcp-fixes.test.mjs checks they agree). There were four different rules, and following
+// all of them meant looking more than any one asked (deep check A9, 2026-12-22). This is the strictest one that was
+// written: three moments of every shot made or changed, and again after a fix.
+export const LOOK_RULE = "Look at every shot you make or change at three moments: second 0, the middle and the last second. One look_at_shot call takes all three: moments [\"start\", \"middle\", \"end\"]. After a fix, look at that shot again.";
+
 export const DIRECTING = `# Directing a Dinoctor video (read this before you build)
 
 These are the rules of the editor who made Dinoctor. Follow them unless the person asks for something else. They are
@@ -103,7 +110,7 @@ same recipe twice.
 ## 6. Backgrounds: never show an edge
 - ALWAYS check the background is big enough for the camera move. A zoom out or a pan must never show the edge of the
   background picture. Scale it up (set_keyframes on "backdrop:shot" scale, or a bigger place) until it covers the frame
-  for the whole move, then check with look_at_shot at the start, middle and end of the shot.
+  for the whole move, then check it in your look at the shot (section 14).
 
 ## 7. Colour palette and worlds
 THE PALETTE IS LAW.
@@ -217,11 +224,12 @@ THE PALETTE IS LAW.
   long shot (shot_move, entrances, words on their word), not cutting the shot into 3-second pieces.
 - The shot_move tool builds these camera stories for you from the shot's hero, its other things and its words
   (spotlight, entrance, reveal, orbit, compare). Use it on most shots, a different move each time, then adjust.
+  It is Documentary's own: in any other style, direct the same story with set_camera keys.
 - Build the scene in your head first, so every move and every arrival makes sense with the script.
 - Play with the camera sometimes (zoom in, zoom out, pan, change perspective, follow something entering), with focus
   and depth of field (keyframe the focus: set_keyframes "dof:shot"), with blur (keyframe a word's or card's blur on
   its entrance or exit), with light. Sometimes, not all of them in every shot.
-- KEYFRAMES ALWAYS EASE (only very rarely linear). Mostly an easy ease (bez [0.8, 0, 0.2, 1] or ease "inOut"); now
+- KEYFRAMES ALWAYS EASE (only very rarely linear). Mostly an easy ease (bez [0.8, 0, 0.2, 1] or ease "smooth"); now
   and then ease in or ease out alone.
 - Charts and explainers can live in the same shot as the person, without a background, beside them.
 - Bring things in: the objects the story mentions, a chart for numbers, a newspaper or document for news, a stamp for
@@ -243,7 +251,7 @@ STRUCTURE
 - The ending of a section pulls back or fades; the ending of the film lands on a name, a date or one final word.
 
 FRAMES ARE FULL
-- A picture card (a picture put in as media becomes a card, dc-nested) either FILLS the frame (x 50, y 50, size 1,
+- A picture card (a card preset that shows a picture, like dc-nested; a picture put in as media only lands in Media) either FILLS the frame (x 50, y 50, size 1,
   nothing of the background showing around it) or is clearly a smaller card (size 0.55 to 0.8, a visible border or
   shadow) over a full background of its own. To show a photo from the project's Media full-frame, make it the shot's
   background: set_place picture: <its id or name>. Never a nearly-full card pushed off-centre that leaves dark strips at
@@ -255,8 +263,9 @@ FRAMES ARE FULL
 - People are BIG, and BIG MEANS THE FACE: waist up or head and shoulders, the face in the upper third of the frame,
   the top of the head just inside the frame (5 to 15 percent from the top), the body filling 60 to 90 percent of the
   height. Zooming into a photo until only the chest or the jacket shows is the opposite of this: if the face is not
-  in the picture, it is wrong, whatever else is right. Put people's photos in as cast members (put_picture as
-  character, then set_cast size and y) so you control where the head is, rather than as a full-frame background that
+  in the picture, it is wrong, whatever else is right. Put people's photos in as cast members (set_cast add
+  picture for a photo in Media, upload as character for a file, put_picture as character for a generated one; then
+  set_cast size and y) so you control where the head is, rather than as a full-frame background that
   the camera crops; and keep camera pushes small on people so the head stays in. A small full figure in the middle of an empty
   frame looks amateur: use the full figure only once, to introduce someone or show them alone in a big place.
 - A word behind a person must still read: put the person to one side (a third of the frame) and the word across the
@@ -291,7 +300,8 @@ PACE: CHANGE THE SHOT, DON'T ONLY CUT
   were closing in" = dark shapes moving in; "money poured in" = falling money (element moneyfall).
 
 COLOUR (the most important part of their look)
-- BEFORE YOU FINISH, measure: look_at_shot on at least five shots spread through the film and read info.light. If
+- BEFORE YOU FINISH, measure: read info.light of at least five shots spread through the film, from the looks you
+  already took (look again only at a shot changed since its last look). If
   most are under brightness 65, the whole film is too dark: raise every shot (set_look whole_scene: curve brightness
   +6 to +12, shadows +0.05, vignette no more than 55) and measure again. Do not end with a dark film.
 - MEASURED on their films, and look_at_shot gives you the same numbers (info.light): brightness 70 to 95, darkest
@@ -342,7 +352,8 @@ TRANSITIONS (match them to the script)
   shape from one shot to the next.
 
 ## 14. Check your own work
-- After each shot, look_at_shot at its start, middle and end. Check: the hero is centred and the face is clear,
+- ${LOOK_RULE}
+- In each look check: the hero is centred and the face is clear,
   nothing covers a face or the captions, no background edge shows, entrances match the voice, and the camera keeps
   moving, the subject is bright enough, grain is light.
 - Then watch the film's flow: worlds that belong together, a surprise every few shots, and no two films built alike.

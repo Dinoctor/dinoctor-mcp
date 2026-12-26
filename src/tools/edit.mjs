@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { page } from "../connect.mjs";
 import { CHANGE, REPLACE, SET } from "./hints.mjs";
-import { SHOT_ARGS, shotIdOf, shotRef, withoutShot } from "./shot.mjs";
+import { namingShot, pickShot, SHOT_ARGS, shotIdOf, shotRef, withoutShot } from "./shot.mjs";
 
 const PCT = (what) => z.number().min(0).max(100).optional().describe(`${what}, in % through the shot (0 to 100)`);
 const WHEN = z.enum(["start", "middle", "end"]).optional().describe("Rough timing in the shot. Use at for an exact %.");
@@ -22,7 +22,10 @@ const onShot = (name, handler, description, schema, annotations = CHANGE) => ({
   description,
   schema: { ...SHOT_ARGS, ...schema },
   annotations,
-  run: async (a) => page(handler, { ...withoutShot(a), shot: await shotIdOf(a) }),
+  run: async (a) => {
+    const picked = await pickShot(a);
+    return namingShot(await page(handler, { ...withoutShot(a), shot: picked.id }), picked);
+  },
 });
 // A shot or a whole scene: shot_id, scene + shot (a shot), scene alone (that scene), or id (either kind).
 const shotOrScene = async (a) => {
@@ -47,11 +50,12 @@ const SHOT_OR_SCENE = {
 export const EDIT = [
   tool(
     "new_project",
-    "Replace the open project with a new, empty one (one scene, one shot with the style's start place, light and lead character). The first call only says what will happen; ask the person, then call again with confirm: true. The person can Undo it right after. To keep the project and only change its look, use set_style; to open a saved file, use open_project. Returns the new scene and shot ids.",
+    "Replace the open project with a new, empty one (one scene, one empty shot: the style's plain place and light, nobody in it; add people with set_cast). The first call only says what will happen; ask the person, then call again with confirm: true. The person can Undo it right after. Refused while the Claude box inside Dinoctor is working in the project: wait until it's done. To keep the project and only change its look, use set_style; to open a saved file, use open_project. Returns the new scene and shot ids.",
     {
       style: z.string().optional().describe("Style id from list_styles, like pixel, toon, voxel, docu. Left out: the current style."),
-      format: z.enum(["horizontal", "vertical"]).optional().describe("horizontal 16:9 or vertical 9:16. Left out: the current format."),
+      format: z.enum(["horizontal", "vertical", "square", "p45", "p34", "p58", "w21", "w219"]).optional().describe("horizontal 16:9, vertical 9:16, square 1:1, p45 (portrait 4:5), p34 (portrait 3:4), p58 (portrait 5:8), w21 (wide 2:1) or w219 (cinema 21:9). Left out: the current format."),
       confirm: z.boolean().optional().describe("true only after the person said yes."),
+      discard: z.boolean().optional().describe("true only when the person said to throw away the open project's unsaved changes. Without it, unsaved changes stop the call: save the project first (save_project, or ask the person to save)."),
     },
     REPLACE,
   ),
@@ -63,17 +67,17 @@ export const EDIT = [
   ),
   tool(
     "set_format",
-    `Make the whole video horizontal (16:9, YouTube) or vertical (9:16, Reels / Shorts / TikTok). Shots stay as they are, framed for the new shape. ${UNDO} ${OUT}`,
-    { format: z.enum(["horizontal", "vertical"]).describe("horizontal 16:9 or vertical 9:16.") },
+    `Make the whole video horizontal (16:9, YouTube), vertical (9:16, Reels / Shorts / TikTok) or square (1:1, Instagram and other feeds). Shots stay as they are, framed for the new shape. ${UNDO} ${OUT}`,
+    { format: z.enum(["horizontal", "vertical", "square", "p45", "p34", "p58", "w21", "w219"]).describe("horizontal 16:9, vertical 9:16, square 1:1, p45 (portrait 4:5), p34 (portrait 3:4), p58 (portrait 5:8), w21 (wide 2:1) or w219 (cinema 21:9).") },
     SET,
   ),
   tool(
     "add_scene",
-    `Add a scene (a group of shots, usually a new place or moment) with one shot in it, and show it. The shot starts like the app's + Scene: the last shot's place, light and cast (or the style's plain place), a still medium camera, 3 seconds. Returns the new scene id, shot id and cast ids. ${UNDO} To add a shot to an existing scene, use add_shot.`,
+    `Add a scene (a group of shots, usually a new place or moment) with one shot in it, and show it. The shot starts like the app's + Scene: the last shot's place, light and cast (or the style's plain place), a still medium camera, the last shot's length (at most 60 s; 3 s in an empty project). Returns the new scene id, shot id and cast ids. ${UNDO} To add a shot to an existing scene, use add_shot.`,
     {
       name: z.string().optional().describe("Like 'The chase'. Left out: Scene N."),
       after: z.union([z.string(), z.number().int()]).optional().describe("Scene id or index to put it after. Left out: after the last scene."),
-      seconds: NUM("Length of its first shot in seconds (3 if left out)."),
+      seconds: z.number().min(0.5).max(60).optional().describe("Length of its first shot in seconds, 0.5 to 60 (if left out, the previous shot's length, at most 60)."),
       place: z.string().optional().describe(`Place preset id. ${LIB}`),
       camera: z.string().optional().describe("Camera move id (library cameras)."),
       light: z.string().optional().describe("Lighting preset id (library lights)."),
@@ -87,7 +91,7 @@ export const EDIT = [
       after: z.string().optional().describe("Put it right after this shot id."),
       scene: z.union([z.string(), z.number().int()]).optional().describe("Or: add it at the end of this scene (id or index)."),
       first: z.boolean().optional().describe("With scene: put it first in the scene instead."),
-      seconds: NUM("Length in seconds (3 if left out)."),
+      seconds: z.number().min(0.5).max(60).optional().describe("Length in seconds, 0.5 to 60 (if left out, the previous shot's length, at most 60)."),
       place: z.string().optional().describe(`Place preset id, with its scenery. ${LIB}`),
       camera: z.string().optional().describe("Camera move id (library cameras)."),
       light: z.string().optional().describe("Lighting preset id (library lights)."),
@@ -117,17 +121,20 @@ export const EDIT = [
   },
   {
     name: "duplicate",
-    description: `Copy a shot (shot_id, or scene + shot; the copy goes right after it) or a whole scene (scene alone, or its id; the copy goes after it). Copies are separate: changing one never changes the other. Returns the new ids. ${UNDO} For a new empty shot use add_shot.`,
+    description: `Copy a shot (shot_id, or scene + shot; the copy goes right after it) or a whole scene (scene alone, or its id; the copy goes after it). Copies are separate: changing one never changes the other. A copy never speaks: its voice line stays with the original only, so the same line is never heard twice. Returns the new ids. ${UNDO} For a new empty shot use add_shot.`,
     schema: SHOT_OR_SCENE,
     annotations: CHANGE,
     run: async (a) => page("duplicate", { id: await shotOrScene(a) }),
   },
   {
     name: "cut_shot",
-    description: `Cut a shot (shot_id, or scene + shot; left out: the shot on screen) in two at a time, like a clip in an editor: both parts together play exactly what the shot played; the second keeps the transition and the voice stays in the first. Times round to 0.1 s and must be at least 0.2 s from either edge. Returns { first, second } shot ids. ${UNDO} To change only the length, use edit_project on seconds.`,
+    description: `Cut a shot (shot_id, or scene + shot; left out: the shot on screen) in two at a time, like a clip in an editor: both parts together play exactly what the shot played; the second keeps the transition and the voice stays in the first. Times round to 0.1 s, and each part must be at least 0.5 s long, so cut at least 0.5 s from either edge. Returns { first, second } shot ids. ${UNDO} To change only the length, use set_length.`,
     schema: { ...SHOT_ARGS, at: z.number().describe("Seconds into the shot where it's cut."), short: z.boolean().optional().describe("true: allow a part under 6 seconds in a wide film (only when the person asked for quick cuts).") },
     annotations: CHANGE,
-    run: async (a) => page("cut_shot", { id: await shotIdOf(a, ["id"]), at: a.at, short: a.short }),
+    run: async (a) => {
+      const picked = await pickShot(a, ["id"]);
+      return namingShot(await page("cut_shot", { id: picked.id, at: a.at, short: a.short }), picked);
+    },
   },
   tool(
     "rename_scene",
@@ -141,10 +148,10 @@ export const EDIT = [
   onShot(
     "set_cast",
     "cast",
-    `Add, change or remove a character or object in a shot (shot_id, or scene + shot; left out: the shot on screen). op add needs ref (a character or object id of the style); change and remove need member (its id from get_shot, or its name). ${LIB} A character added without x is spaced out automatically. Returns the shot and member ids. ${UNDO} To make the cast move or feel something, use direct_cast; for animation over time, use set_keyframes.`,
+    `Add, change or remove a character or object in a shot (shot_id, or scene + shot; left out: the shot on screen). op add needs ref (a character or object id of the style); change and remove need member (its id from get_shot, or its name). ${LIB} A character added without x is spaced out automatically. Returns the shot and member ids. ${UNDO} To make the cast move or feel something, use direct_cast; for animation over time, use set_keyframes. In Blank 3D each thing also has settings of its own (extra, turn3d, tilt3d): colours, 3D words and shapes, what a screen shows, how a model's animation plays. A person's own 3D model (.glb) or video can't be given a file from here: the person chooses it in Dinoctor.`,
     {
       op: z.enum(["add", "change", "remove"]).optional().describe("add if left out."),
-      ref: z.string().optional().describe("Character or object id (add), or a new one of the same kind (change swaps it)."),
+      ref: z.string().optional().describe("Character or object id (add), or a new one of the same kind (change swaps it). The person's own saved ones (library \"My characters\" / \"My objects\") by their library id, or the ref draw returned."),
       picture: z.string().optional().describe("add: a picture from the project's Media (its id or name, see get_project media) joins the cast as a person or thing you can place, size and frame (use this for the person's own cut-out pictures, not cards). With as."),
       as: z.enum(["character", "object"]).optional().describe("add with picture: a person (character, default) or a thing (object)."),
       member: z.string().optional().describe("Member id or name (change, remove)."),
@@ -167,6 +174,9 @@ export const EDIT = [
       sticker: z.boolean().optional().describe("Color tab: a white sticker edge around a cut-out picture."),
       glow: z.union([z.literal(false), z.object({ color: COLOR("Glow colour"), strength: NUM("0.1 to 1 (0.6 usual)."), pulse: z.boolean().optional() })]).optional().describe("Color tab: a soft glow around the picture; false removes it."),
       anchor: z.object({ x: NUM("0 to 1 across the picture."), y: NUM("0 to 1 down the picture."), size: NUM("Its size when the anchor was set (usually the member's size).") }).optional().describe("Place tab: the point it turns and grows around."),
+      turn3d: NUM("Blank 3D: degrees turned around the upright line, a real turn in the 3D space."),
+      tilt3d: NUM("Blank 3D: degrees tilted forward or back."),
+      extra: z.record(z.string(), z.any()).optional().describe('add, change: the style\'s own settings of this thing, by name; null takes one off. Blank 3D only, and each kind of thing has its own: get_shot lists them, with what each takes, under "settings" (by member id). Examples: a sample or device {"color": "#D92B2B"}; 3D words {"solidWords": {"text": "HELLO", "font": "anton"}, "solidColor": "#F2F2EE", "depth3d": 60}; a 3D shape {"solidShape": "star"}; a screen {"screenColor": "#1F5FE0", "screenWords": {"text": "ON AIR"}, "screenStatic": 30}; a model\'s animation {"modelClip": 1, "modelPlay": "once", "modelSpeed": 150}. A name or value the thing can\'t take is refused with the reason.'),
     },
   ),
   onShot(
@@ -222,7 +232,7 @@ export const EDIT = [
   onShot(
     "set_camera",
     "camera",
-    `Set a shot's camera (shot_id, or scene + shot; left out: the shot on screen): a preset move with strength and wiggle, or direct it with camera keys (keys win over the move). Each key: at (seconds) and any of x, y, z, distance, height, angle, roll, ease; what a key leaves out is taken from where the camera is at that moment. ${LIB} Returns the camera settings. ${UNDO} For the end-of-shot camera move into the next shot, use set_transition (outro_camera).`,
+    `Set a shot's camera (shot_id, or scene + shot; left out: the shot on screen): a preset move with strength and wiggle, or direct it with camera keys (keys win over the move). Each key: at (seconds) and any of x, y, z, distance, height, angle, roll, ease; what a key leaves out is taken from where the camera is at that moment. ${LIB} Returns the camera settings (roll in degrees, as you give it). ${UNDO} Times are ON-SCREEN seconds into the shot, also on a shot at another speed (get_shot's onScreen.keyTimes are in these); its value.keys / cameraKeys hold content time, so don't copy those. A frozen shot takes no timed keys. For the end-of-shot camera move into the next shot, use set_transition (outro_camera).`,
     {
       move: z.string().optional().describe("Camera move id (library cameras). Clears camera keys."),
       replace_move: z.boolean().optional().describe("true: replace a shot move's camera with yours. Only when its framing is broken; otherwise call shot_move again."),
@@ -231,14 +241,14 @@ export const EDIT = [
       keys: z
         .array(
           z.object({
-            at: z.number().describe("Seconds into the shot."),
+            at: z.number().describe("On-screen seconds into the shot (at its speed)."),
             x: NUM("Point it looks at: across."),
             y: NUM("Point it looks at: height."),
             z: NUM("Point it looks at: near (+) / far (-)."),
             distance: NUM("Distance from that point, about 2 to 40."),
             height: NUM("Camera height, about 0.3 to 30."),
             angle: NUM("Degrees around the point."),
-            roll: NUM("Tilt of the picture, about -3.2 to 3.2."),
+            roll: NUM("Tilt of the picture in DEGREES, -360 to 360: 3 is a slight lean, 10 a strong one, 90 on its side. (It was read as radians before, so an old 0.1 is now 6.)"),
             ease: z.string().optional().describe("smooth, even, fast-start, slow-start, punch, bounce"),
             bez: z.array(z.number()).length(4).optional().describe("Her own curve instead of a named ease: [x1, y1, x2, y2] like CSS cubic-bezier (x 0..1). Example: [0.7, 0, 0.2, 1] creeps then rushes; [0.1, 0.9, 0.2, 1] snaps then settles."),
             still: z.boolean().optional().describe("true on a single key: a locked camera that doesn't move."),
@@ -307,15 +317,22 @@ export const EDIT = [
   onShot(
     "set_keyframes",
     "keys",
-    `Animate anything in a shot (shot_id, or scene + shot; left out: the shot on screen) by hand with keyframes on a track. Tracks: "cast:<member id>" (x, y, z, size, spin, turn, opacity), "item:<item id>" (x, z, size), "text:<text id>" (x, y, size, opacity, rot, fxBlur, fxBright, fxContrast, fxColor, fxGray, depth), "light:<light id>" (x, y, z, intensity, color), "scene:light" (level, ambient), "mask:shot", "adjust:<group>", "element:<id>", "dof:shot" (focus; Documentary, after set_camera focus), "backdrop:shot" (scale, x, y, rot of the background picture). op set puts values at a time (a first key after 0 also keys the resting value at 0), remove deletes the key at that time, clear drops the track. ${UNDO} For ready-made moves use direct_cast; for the camera use set_camera keys.`,
+    `Animate anything in a shot (shot_id, or scene + shot; left out: the shot on screen) by hand with keyframes on a track. Tracks: "cast:<member id>" (x, y, z, size, spin, turn, opacity; in Blank 3D also turn3d and tilt3d on every thing, depth3d on 3D words and 3D shapes, and screenBright, screenStatic, screenGlitch on a device with a screen), "item:<item id>" (x, z, size), "text:<text id>" (x, y, size, opacity, rot, fxBlur, fxBright, fxContrast, fxColor, fxGray, depth), "light:<light id>" (x, y, z, intensity, color), "scene:light" (level, ambient), "mask:shot", "adjust:<group>", "element:<id>", "dof:shot" (focus; Documentary, after set_camera focus), "backdrop:shot" (scale, x, y, rot of the background picture). op set puts values at a time (a first key after 0 also keys the resting value at 0), remove deletes the key at that time, clear drops the track. A number outside its setting's range is not refused: it is brought to the nearest allowed value and the answer's note says which and what it became. ${UNDO} For ready-made moves use direct_cast; for the camera use set_camera keys. Times are ON-SCREEN seconds into the shot, also on a shot at another speed (get_shot's onScreen.keyTimes are in these); its value.keys / cameraKeys hold content time, so don't copy those. A frozen shot takes no timed keys.`,
     {
       track: z.string().describe('Which thing, like "cast:member-1" or "scene:light" (ids from get_shot).'),
       op: z.enum(["set", "remove", "clear"]).optional().describe("set if left out."),
-      at: z.number().optional().describe("Seconds into the shot."),
+      at: z.number().optional().describe("On-screen seconds into the shot (at its speed; get_shot onScreen.keyTimes)."),
       values: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])).optional().describe('Like {"x": 3, "size": 1.4}.'),
       ease: z.string().optional().describe("How it travels on to the next key: smooth, even, fast-start, slow-start, punch, bounce."),
       bez: z.array(z.number()).length(4).optional().describe("Her own curve instead of a named ease: [x1, y1, x2, y2] like CSS cubic-bezier (x 0..1). Example: [0.7, 0, 0.2, 1] creeps then rushes; [0.1, 0.9, 0.2, 1] snaps then settles."),
     },
+  ),
+  onShot(
+    "set_length",
+    "length",
+    `Make a shot (shot_id, or scene + shot; left out: the shot on screen) longer or shorter, exactly as its length slider does: a shot with a video is trimmed (never past the video's end); otherwise its actions fill it, keys made by a move, preset, sample or Claude's directing stretch with it, keys set at chosen times (set_keyframes, set_camera keys, the person's own) keep their seconds, and a cut part stretches the whole shot it plays from. speed plays the shot faster or slower (0.25 to 4, 1 is normal): its content stays and its length changes (2 makes it half as long), kept to 0.5-60 s (a shot with a video can be as long as what's left of its video at its speed). Send seconds alone (a new length), speed alone (faster or slower, same content), or both (speed first, then the length at that speed). This is the only way to change a shot's length or speed: edit_project refuses it. Times on screen are what you see; get_shot's onScreen shows them. Returns the new length and speed. ${UNDO}`,
+    { seconds: z.number().min(0.5).optional().describe("The new length on screen, in seconds: 0.5 to 60, or for a shot with a video up to what's left of the video at its speed."), speed: z.number().min(0.25).max(4).optional().describe("How fast the shot plays: 0.25 to 4, 1 is normal.") },
+    SET,
   ),
   onShot(
     "set_transition",

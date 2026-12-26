@@ -7,6 +7,6 @@ const hint = (readOnlyHint, destructiveHint, idempotentHint, openWorldHint) => (
 export const READ = hint(true, false, true, false); // only reads the project or the app
 export const CHANGE = hint(false, false, false, false); // changes the project, undoable
 export const SET = hint(false, false, true, false); // sets a value, undoable; the same call twice gives the same result
-export const REPLACE = hint(false, true, false, false); // replaces or deletes work (asks for confirm first)
-export const PAID = hint(false, false, false, true); // reaches an outside paid service (asks for confirm first)
+export const REPLACE = hint(false, true, false, false); // replaces or deletes work (a delete for good waits for the person's Allow in Dinoctor)
+export const PAID = hint(false, false, false, true); // reaches an outside paid service (waits for the person's Allow in Dinoctor)
 export const LOCAL = hint(false, false, false, false); // acts on the app or files on this computer

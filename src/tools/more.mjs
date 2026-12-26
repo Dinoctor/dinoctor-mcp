@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { page } from "../connect.mjs";
 import { CHANGE, SET } from "./hints.mjs";
-import { SHOT_ARGS, shotIdOf, withoutShot } from "./shot.mjs";
+import { namingShot, pickShot, SHOT_ARGS, withoutShot } from "./shot.mjs";
 
 const NUM = (what) => z.number().optional().describe(what);
 const COLOR = (what) => z.string().optional().describe(`${what}, "#RRGGBB".`);
@@ -16,13 +16,16 @@ const onShot = (name, description, schema, annotations = CHANGE) => ({
   description,
   schema: { ...SHOT_ARGS, ...schema },
   annotations,
-  run: async (a) => page(name, { ...withoutShot(a), shot: await shotIdOf(a) }),
+  run: async (a) => {
+    const picked = await pickShot(a);
+    return namingShot(await page(name, { ...withoutShot(a), shot: picked.id }), picked);
+  },
 });
 
 export const MORE = [
   onShot(
     "shot_move",
-    `Give a shot a whole camera story, built from what is in it, so the story happens INSIDE the shot instead of cutting. Use it on most shots, a different move each time: in a wide film on shots of 8 seconds or more (works from 4), in a tall film (reels) on EVERY shot from 2.5 seconds (under 6 seconds it makes the short version of the move: same idea, fewer beats; in a tall frame the word goes above the hero and labels below). The hero is a person or object in its cast; a shot with nobody in it (a world, a counter, a map, words) still gets a move: the camera drifts across the world and pushes in (reveal pulls back), turning a little. Other cast members become the things that come in; its words (not the captions) become the important word and the labels. Moves: spotlight (zoom into the face, pan the hero to one side with the word on the empty side, pull back wide while the others come in, push into the first of them), entrance (the hero enters from the side, the camera meets them, goes close, the word comes in beside them), reveal (tight on the face, pull back to the whole scene while the others pop in with their labels), orbit (the camera curves around the hero while going closer, the word rises behind), compare (hold on the hero, slide across to the second thing or a card, pull back to show both). It writes eased camera keys, entrances as keyframes and when each word shows; everything can be changed after. Put the hero, the other things and the words in first. ${UNDO}`,
+    `Documentary style only (any other style refuses it: use set_camera there). Give a shot a whole camera story, built from what is in it, so the story happens INSIDE the shot instead of cutting. Use it on most shots, a different move each time: in a wide film on shots of 8 seconds or more (works from 4), in a tall film (reels) on EVERY shot from 2.5 seconds (under 6 seconds it makes the short version of the move: same idea, fewer beats; in a tall frame the word goes above the hero and labels below). The hero is a person or object in its cast; a shot with nobody in it (a world, a counter, a map, words) still gets a move: the camera drifts across the world and pushes in (reveal pulls back), turning a little. Other cast members become the things that come in; its words (not the captions) become the important word and the labels. Moves: spotlight (zoom into the face, pan the hero to one side with the word on the empty side, pull back wide while the others come in, push into the first of them), entrance (the hero enters from the side, the camera meets them, goes close, the word comes in beside them), reveal (tight on the face, pull back to the whole scene while the others pop in with their labels), orbit (the camera curves around the hero while going closer, the word rises behind), compare (hold on the hero, slide across to the second thing or a card, pull back to show both). It writes eased camera keys, entrances as keyframes and when each word shows; everything can be changed after. Put the hero, the other things and the words in first. ${UNDO}`,
     {
       move: z.enum(["spotlight", "entrance", "reveal", "orbit", "compare"]).describe("Which shot move."),
       hero: z.string().optional().describe("The cast member to frame (id or name). Default: the first person, else the first thing."),
@@ -81,8 +84,8 @@ export const MORE = [
       thick: NUM("Placed lines: line weight %, 100 normal."),
       soft: NUM("Placed: blur %."),
       strength: NUM("Placed: 0 to 100."),
-      enter: NUM("Placed: seconds into the shot it comes in."),
-      leave: z.union([z.number(), z.null()]).optional().describe("Placed: seconds into the shot it leaves; null = stays to the end."),
+      enter: NUM("Placed: ON-SCREEN seconds into the shot it comes in (as the shot plays, also at another speed). The answer and get_shot show it as kept in the shot, in content seconds: on a 2x shot, twice this."),
+      leave: z.union([z.number(), z.null()]).optional().describe("Placed: ON-SCREEN seconds into the shot it leaves; null = stays to the end."),
       ease_in: NUM("Placed: seconds it takes to come in."),
       ease_out: NUM("Placed: seconds it takes to go."),
       way: z.enum(["own", "fade", "rise", "pop"]).optional().describe("Placed: how it comes in (own = the piece's own animation)."),
@@ -90,9 +93,10 @@ export const MORE = [
   ),
   onShot(
     "set_look",
-    `Set a shot's Adjust looks (shot_id, or scene + shot; left out: the shot on screen), or every shot in its scene with whole_scene. Groups: grain, noise, vignette, hold (choppy film), curve (brightness, contrast, shadows, mids, highlights), warp (wobble, boil), paper, duotone (pair from library "looks"). Give { group: { setting: value } } (that turns it on), true for the defaults, or false to turn it off. Defaults and setting names are in library category "looks". Animate a look with set_keyframes on track "adjust:<group>". ${UNDO}`,
+    `Set a shot's Adjust looks, and in a style with settings of its own (Anime: colour world, camera move, arrival, beat, effects) those too, with "style" (shot_id, or scene + shot; left out: the shot on screen), or every shot in its scene with whole_scene. Give adjust, style, or both. Groups: grain, noise, vignette, hold (choppy film), curve (brightness, contrast, shadows, mids, highlights), warp (wobble, boil), paper, duotone (pair from library "looks"). Give { group: { setting: value } } (that turns it on), true for the defaults, or false to turn it off; { "vintage": true } (or just "vintage") is the one-click Vintage film look, and other groups given with it are set on top. A number outside its setting's range is not refused: it is brought to the nearest allowed value and the answer's note says which and what it became. Defaults and setting names are in library category "looks". Animate a look with set_keyframes on track "adjust:<group>". ${UNDO}`,
     {
-      adjust: z.record(z.string(), z.union([z.boolean(), z.record(z.string(), z.union([z.number(), z.string(), z.boolean()]))])).describe('Like { "grain": { "amount": 40 }, "vignette": { "amount": 70, "softness": 50 }, "noise": false }.'),
+      style: z.record(z.string(), z.unknown()).optional().describe('The style\'s own shot settings, for a style that has them (Anime), like { "world": "ember", "move": "punch-in-and-hold", "arrive": "glitch-mosaic", "fx": [{ "what": "sparks", "amount": 0.7, "beats": true }] }. get_shot lists each name, what it takes and what the shot has now under styleSettings; library category "style_settings" lists the ids. null puts a setting back to the usual. A name or id the style doesn\'t have is refused and nothing changes.'),
+      adjust: z.union([z.literal("vintage"), z.record(z.string(), z.union([z.boolean(), z.record(z.string(), z.union([z.number(), z.string(), z.boolean()]))]))]).optional().describe('Like { "grain": { "amount": 40 }, "vignette": { "amount": 70, "softness": 50 }, "noise": false }.'),
       whole_scene: z.boolean().optional().describe("true: the same looks on every shot of this scene."),
     },
     SET,
@@ -144,7 +148,10 @@ export const MORE = [
     annotations: CHANGE,
     run: async (a) => {
       const { target } = a;
-      if (target === "shot") return page("sound_fx", { ...withoutShot(a), shot: await shotIdOf(a) });
+      if (target === "shot") {
+        const picked = await pickShot(a);
+        return namingShot(await page("sound_fx", { ...withoutShot(a), shot: picked.id }), picked);
+      }
       return page("sound_fx", withoutShot(a));
     },
   },

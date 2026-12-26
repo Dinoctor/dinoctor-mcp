@@ -1,21 +1,32 @@
 // Media tools: pictures (Higgsfield), files from this computer, the script, voices (ElevenLabs), music and sound
-// effects. Paid steps (Higgsfield credits, ElevenLabs characters) first answer with the price and need confirm: true.
+// effects. Paid steps (Higgsfield credits, ElevenLabs characters) ask the person in Dinoctor's own window first.
 // Files are saved by the app first, then the open window puts them into the project.
 
 /* global fetch, AbortSignal, Buffer, process, setTimeout */
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { api, enginePort, page } from "../connect.mjs";
+import { BOX_NO_TOPIC_SCRIPT, notInBox } from "../box.mjs";
+import { api, askPerson, enginePort, page } from "../connect.mjs";
 import { CHANGE, PAID, READ, SET } from "./hints.mjs";
 import { SHOT_ARGS, shotIdOf, withoutShot } from "./shot.mjs";
 
+// The most script text the engine cuts into lines at once (scripts/script-gen.mjs keeps the first 100,000 characters).
+const MOST_SCRIPT = 100000;
 const PICTURE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
 const VIDEO = /\.(mp4|mov|m4v|webm|mkv)$/i;
+const MODEL = /\.glb$/i; // a 3D model: Blank 3D only
 const SOUND = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf)$/i;
 const SOUNDISH = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf|webm)$/i; // a file asked for as a sound
 const PRICE = { "1k": 1.5, "2k": 2, "4k": 3 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A paid step goes ahead only once the person pressed Allow in Dinoctor's own window, which shows what, which service,
+// how many and the price (askPerson, scripts/approvals.mjs). The engine refuses the paid call without the
+// token that press made. Before, a "quote" from the first answer was enough, and Claude could send it back itself.
+// confirm and quote are still taken from older helpers, and do nothing.
+const QUOTE = z.string().optional().describe("Not needed any more: Dinoctor asks the person itself.");
+const CONFIRM = z.boolean().optional().describe("Not needed any more: Dinoctor shows the person the price and asks them itself.");
 
 // A file the person named, checked before anything is sent.
 const localFile = (p, kinds, what) => {
@@ -55,7 +66,7 @@ const dataUrl = (file) => `data:image/${ext(file) === "jpg" ? "jpeg" : ext(file)
 
 const account = async () => {
   const [acc, credits] = await Promise.all([api("GET", "/api/generate/account"), api("GET", "/api/generate/credits").catch(() => ({ credits: null }))]);
-  return { installed: !!acc.installed, signedIn: !!acc.signedIn, credits: credits.credits };
+  return { installed: !!acc.installed, signedIn: !!acc.signedIn, credits: credits.credits, freeCutout: !!acc.freeCutout };
 };
 const needSignedIn = (acc) => {
   if (!acc.installed) throw new Error("Higgsfield isn't set up in Dinoctor. The person can connect it in Settings, Connections.");
@@ -83,7 +94,7 @@ const follow = async (seconds) => {
       const where = waiting.get(job.id);
       waiting.delete(job.id);
       const placed = await putPicture(job.picture, where);
-      return { done: true, picture: { id: job.picture.id, kind: job.picture.kind, asked: job.picture.asked }, ...(job.warning ? { warning: job.warning } : {}), ...(placed ? { placed } : {}) };
+      return { done: true, picture: { id: job.picture.id, kind: job.picture.kind, asked: job.picture.asked }, ...(job.warning ? { warning: job.warning } : {}), ...(placed ? { placed } : {}), ...(where ? {} : { note: `Where this picture should go isn't known here any more (this connection was started again while it was being made), so it wasn't put in a shot. It is in generated_pictures: put it in with put_picture, id ${job.picture.id}.` }) };
     }
     if (Date.now() > until) return { done: false, job: job.id, stage: job.stage, next: "Still working. Call generate_picture with action status to wait for it; it puts the picture in when it's done." };
     await sleep(3000);
@@ -95,17 +106,24 @@ const generate = (kind, defaultPut) => async (a) => {
   const quality = a.quality ?? "2k";
   const acc = await account();
   const credits = PRICE[quality];
-  const price = { credits, note: `About ${credits} Higgsfield credits${kind !== "background" ? ", plus a little more to take the background off" : ""}.`, creditsLeft: acc.credits, signedIn: acc.signedIn };
-  if (!a.confirm) return { confirm_needed: true, ...price, next: "Ask the person if they want to spend this. If yes, call again with the same arguments and confirm: true." };
+  const price = { credits, note: `About ${credits} Higgsfield credits${kind !== "background" && !acc.freeCutout ? " + the cut-out (a little more, Higgsfield's background remover)" : ""}.`, creditsLeft: acc.credits, signedIn: acc.signedIn };
   needSignedIn(acc);
   const refs = (a.references ?? []).slice(0, 4).map((p) => dataUrl(localFile(p, /\.(png|jpe?g|webp)$/i, "a PNG, JPG or WebP picture")));
   const status = await page("status").catch(() => ({}));
-  const started = await api("POST", "/api/generate", { prompt: a.prompt, kind, style: status.style, references: refs, generated: a.from_pictures ?? [], quality });
+  const body = { prompt: a.prompt, kind, style: status.style, references: refs, generated: a.from_pictures ?? [], quality };
+  const approval = await askPerson({ calls: [{ route: "/api/generate", body }], what: `Make a ${kind === "background" ? "background" : kind} picture: "${String(a.prompt).slice(0, 160)}"`, service: "Higgsfield", count: "1 picture", price: `${price.note}${typeof acc.credits === "number" ? ` You have ${acc.credits} left.` : ""}` });
+  const started = await api("POST", "/api/generate", { ...body, approval });
   waiting.set(started.job.id, where(a, defaultPut));
   return follow(50);
 };
 // Shot tools take shot_id or scene + shot; the page side wants the shot's id as `shot`.
-const onShot = async (a) => ({ ...withoutShot(a), shot: await shotIdOf(a) });
+// With no shot named, the shot on screen NOW is the one meant: pinned by its id at the start, as a picture can take a
+// minute to make, and it landed on whatever shot was on screen by then (bug list L8).
+const onScreenShot = async () => (await page("status").catch(() => ({}))).showing?.id || undefined;
+const onShot = async (a) => ({ ...withoutShot(a), shot: (await shotIdOf(a)) ?? (await onScreenShot()) });
+// A shot only when one was named (whole-app audit, 2026-12-13: own_voice with none put the recording on the shot on
+// screen, though it says it makes a new line then).
+const namedShot = async (a) => ({ ...withoutShot(a), shot: (await shotIdOf(a)) ?? undefined });
 const placeSchema = {
   put: z.enum(["shot", "media", "none"]).optional().describe("Where it goes: shot (into the shot), media (the project's Media bin), none (only the generated pictures list)."),
   ...SHOT_ARGS,
@@ -118,10 +136,11 @@ const genSchema = {
   quality: z.enum(["1k", "2k", "4k"]).optional().describe("Default 2k. About 1.5 / 2 / 3 Higgsfield credits."),
   references: z.array(z.string()).max(4).optional().describe("Paths of up to 4 pictures on this computer to keep the same person or thing."),
   from_pictures: z.array(z.string()).max(4).optional().describe("Ids of pictures made before (generated_pictures) to use as references."),
-  confirm: z.boolean().optional().describe("true only after the person agreed to the price."),
+  confirm: CONFIRM,
+  quote: QUOTE,
   ...placeSchema,
 };
-const PAY = "Spends the person's Higgsfield credits: the first call (without confirm) only returns the price and credits left; ask the person, then call again with the same arguments and confirm: true.";
+const PAY = "Spends the person's Higgsfield credits. Dinoctor shows the person what it is and the price in its own window and waits for their Allow (up to 10 minutes); nothing is spent without it. No confirm or quote needed.";
 const WAIT = "Waits up to about 50 s; if it isn't done, call generate_picture with action status.";
 
 // ---- Tools ----
@@ -209,10 +228,11 @@ export const MEDIA = [
   {
     name: "remove_background",
     description:
-      "Take the background off a picture made before (generated_pictures id) with Higgsfield's remover; the saved picture is changed. Uses a little of the person's Higgsfield credits: the first call only says so; call again with confirm: true after they agree. Optionally puts the result into a shot or the Media bin (as). For free trimming, cropping or flipping of a picture already in a shot, use cutout.",
+      "Take the background off a picture made before (generated_pictures id) with Higgsfield's remover; the saved picture is changed. Uses a little of the person's Higgsfield credits. Dinoctor shows the person what it is and the price in its own window and waits for their Allow (up to 10 minutes); nothing is spent without it. No confirm or quote needed. Optionally puts the result into a shot or the Media bin (as). For free trimming, cropping or flipping of a picture already in a shot, use cutout.",
     schema: {
       id: z.string().describe("A picture id from generated_pictures."),
-      confirm: z.boolean().optional().describe("true only after the person agreed to spend the credits."),
+      confirm: CONFIRM,
+      quote: QUOTE,
       as: z.enum(["character", "object", "media"]).optional().describe("Where to put the cut-out; leave out to only change the saved picture."),
       ...SHOT_ARGS,
       replace: placeSchema.replace,
@@ -224,9 +244,9 @@ export const MEDIA = [
       const pic = pictures.find((p) => p.id === a.id);
       if (!pic) throw new Error(`No generated picture has the id "${a.id}". Use generated_pictures.`);
       const acc = await account();
-      if (!a.confirm) return { confirm_needed: true, note: "Uses a little of the person's Higgsfield credits (the background remover).", creditsLeft: acc.credits, next: "Ask the person; if yes, call again with confirm: true." };
       needSignedIn(acc);
-      const { picture } = await api("POST", "/api/generate/cutout", { id: a.id }, 6 * 60 * 1000);
+      const approval = await askPerson({ calls: [{ route: "/api/generate/cutout", body: { id: a.id } }], what: `Take the background off "${String(pic.asked ?? a.id).slice(0, 120)}"`, service: acc.freeCutout ? "This Mac" : "Higgsfield", count: "1 picture", price: acc.freeCutout ? "Free: this Mac takes the background off. The picture is changed." : `A little of your Higgsfield credits (the background remover).${typeof acc.credits === "number" ? ` You have ${acc.credits} left.` : ""}` });
+      const { picture } = await api("POST", "/api/generate/cutout", { id: a.id, approval }, 6 * 60 * 1000);
       const placed = a.as ? await putPicture(picture, { as: a.as, shot: a.shot, replace: a.replace }) : null;
       return { picture: { id: picture.id, kind: picture.kind }, ...(placed ? { placed } : {}) };
     },
@@ -240,7 +260,8 @@ export const MEDIA = [
       light: z.string().min(1).describe("The light, like 'warm low sun from the left, soft blue fill'."),
       tall: z.boolean().optional().describe("Make it 9:16 instead of 16:9."),
       quality: z.enum(["1k", "2k", "4k"]).optional().describe("Default 2k. About 1.5 / 2 / 3 credits."),
-      confirm: z.boolean().optional().describe("true only after the person agreed to the price."),
+      confirm: CONFIRM,
+      quote: QUOTE,
       put: z.enum(["media", "background", "none"]).optional().describe("Default media."),
       ...SHOT_ARGS,
     },
@@ -250,18 +271,24 @@ export const MEDIA = [
       if (!a.path && !a.id) throw new Error("Give the picture: a path on this computer or a generated picture id.");
       const quality = a.quality ?? "2k";
       let image;
+      // The box names the picture (round 4 audit LOW 11).
+      let named = a.path ? path.basename(String(a.path)) : String(a.id);
       if (a.path) image = dataUrl(localFile(a.path, /\.(png|jpe?g|webp)$/i, "a PNG, JPG or WebP picture"));
       else {
         const { pictures } = await api("GET", "/api/generate/list");
         const pic = pictures.find((p) => p.id === a.id);
         if (!pic) throw new Error(`No generated picture has the id "${a.id}". Use generated_pictures.`);
+        named = String(pic.asked ?? a.id);
         const r = await fetch(`http://127.0.0.1:${enginePort()}${genUrl(pic)}`);
+        // A picture whose file is gone was sent on as if it were one, after the person's Allow (M9).
+        if (!r.ok) throw new Error(`The picture "${named.slice(0, 80)}" is in the list but its file couldn't be read (${r.status}), so nothing was sent or spent. Pick another from generated_pictures.`);
         image = `data:${r.headers.get("content-type") || "image/png"};base64,${Buffer.from(await r.arrayBuffer()).toString("base64")}`;
       }
       const acc = await account();
-      if (!a.confirm) return { confirm_needed: true, credits: PRICE[quality], note: `About ${PRICE[quality]} Higgsfield credits.`, creditsLeft: acc.credits, signedIn: acc.signedIn, next: "Ask the person; if yes, call again with confirm: true." };
       needSignedIn(acc);
-      const started = await api("POST", "/api/generate/relight", { image, light: a.light, tall: !!a.tall, quality });
+      const body = { image, light: a.light, tall: !!a.tall, quality };
+      const approval = await askPerson({ calls: [{ route: "/api/generate/relight", body }], what: `Relight the picture "${named.slice(0, 80)}": ${String(a.light).slice(0, 120)}`, service: "Higgsfield", count: "1 picture", price: `About ${PRICE[quality]} Higgsfield credits.${typeof acc.credits === "number" ? ` You have ${acc.credits} left.` : ""}` });
+      const started = await api("POST", "/api/generate/relight", { ...body, approval });
       waiting.set(started.job.id, { as: a.put ?? "media", shot: a.shot, name: "Relit" });
       return follow(50);
     },
@@ -286,7 +313,7 @@ export const MEDIA = [
   {
     name: "upload",
     description:
-      "Bring a file from this computer into the project, like the app's upload. Pictures (PNG/JPG/WebP/GIF/SVG): as media, character or object (joins a shot's cast or replaces a member's picture), or background. Videos (MP4/MOV/WebM): as media, video-background or video-front in a shot. Sounds (MP3/WAV/M4A...): as sound (sound Media, and on the timeline at `at` if given), music, or voice. Default: media for pictures and videos, sound for sounds. The file is copied into Dinoctor; the original isn't changed. One undo step. For pictures made before with Higgsfield, use put_picture.",
+      "Bring a file from this computer into the project, like the app's upload. 3D models (GLB, in a Blank 3D project only): as object (default) or character, standing in the shot. Pictures (PNG/JPG/WebP/GIF/SVG): as media, character or object (joins a shot's cast or replaces a member's picture), or background. Videos (MP4/MOV/WebM): as media, video-background or video-front in a shot. Sounds (MP3/WAV/M4A...): as sound (sound Media, and on the timeline at `at` if given), music, or voice. Default: media for pictures and videos, sound for sounds. The file is copied into Dinoctor; the original isn't changed. One undo step. For pictures made before with Higgsfield, use put_picture.",
     schema: {
       path: z.string().describe("Full path of the file on this computer."),
       as: z.enum(["media", "character", "object", "background", "video-background", "video-front", "sound", "music", "voice"]).optional().describe("How it goes into the project (see the description)."),
@@ -306,12 +333,16 @@ export const MEDIA = [
       const isSound = SOUND.test(file) || (/\.webm$/i.test(file) && soundAsked);
       const isVideo = VIDEO.test(file) && !isSound;
       const isPicture = PICTURE.test(file);
-      if (!isSound && !isVideo && !isPicture) throw new Error(`Dinoctor takes pictures (PNG, JPG, WebP), videos (MP4, MOV) and sounds (MP3, WAV, M4A). "${path.basename(file)}" is none of those.`);
+      if (MODEL.test(file)) {
+        if (a.as && !["object", "character"].includes(a.as)) throw new Error(`A 3D model goes in as object or character, not ${a.as}.`);
+        return page("media_put", { url: await saveAsset(file), name: a.name || baseName(file), as: a.as ?? "object", shot: a.shot, kind: "model" });
+      }
+      if (!isSound && !isVideo && !isPicture) throw new Error(`Dinoctor takes pictures (PNG, JPG, WebP), videos (MP4, MOV), sounds (MP3, WAV, M4A) and 3D models (GLB, in Blank 3D). "${path.basename(file)}" is none of those.`);
       const as = a.as ?? (isSound ? "sound" : "media");
       const name = a.name || baseName(file);
       if (["sound", "music", "voice"].includes(as) && !isSound) throw new Error(`"${path.basename(file)}" isn't a sound file, so it can't go in as ${as}.`);
       if (as === "music") return MEDIA.find((t) => t.name === "music").run({ path: file, name });
-      if (as === "voice") return MEDIA.find((t) => t.name === "own_voice").run({ path: file, shot: a.shot });
+      if (as === "voice") return MEDIA.find((t) => t.name === "own_voice").run({ path: file, shot_id: (await shotIdOf(raw)) ?? undefined });
       if (as === "sound") {
         const url = await saveSound(file, "snd");
         return page("media_sound", { url, name, kind: a.sound_kind, at: a.at });
@@ -324,20 +355,20 @@ export const MEDIA = [
   {
     name: "script",
     description:
-      "The film's script, the way Sound and script does it. action get (read-only): title, the chosen voice, every line (id, text, feeling, whether it has a voice and how long) and which shots speak it; use the line ids with assign, speak or own_voice. action write: put a script in: your own lines (each line is one shot: on YouTube (horizontal) a line is 2 to 4 sentences, 10 to 20 seconds, so the story can move inside the shot; in reels (vertical) a short sentence), or text (a whole script, cut at sentences; give shot_seconds to join sentences into shots of about that length), or only a topic (Dinoctor's Claude writes it; uses the person's own Claude Code and can take a few minutes, so say so first). Unless put_in_film is false, lines go into a scene: shots there without a voice take lines in order, and each line left over becomes a new shot sized to it. Captions show a line's words until it has a voice. replace: false adds to the script. action assign: give one shot (shot_id, or scene + shot; default the shot on screen) one line: the shot speaks that line's voice (or shows its words as a caption until it has one), replacing its own voice; fit: true makes the shot as long as the line. write and assign are one undo step each. To make the voices, call speak next.",
+      "The film's script, the way Sound and script does it. action get (read-only): title, the chosen voice, every line (id, text, feeling, whether it has a voice and how long) and which shots speak it; use the line ids with assign, speak or own_voice. action write: put a script in: your own lines (each line is one shot: on YouTube (horizontal) a line is 2 to 4 sentences, 10 to 20 seconds, so the story can move inside the shot; in reels (vertical) a short sentence), or text (a whole script, cut at sentences; give shot_seconds to join sentences into shots of about that length), or only a topic (Dinoctor starts a second Claude that writes it: it uses the person's own Claude usage and can take a few minutes, so Dinoctor asks the person to Allow it in its own window first; not offered in the Claude box inside Dinoctor, where you write the lines yourself). write ADDS the new lines after the script that is already there, and the old lines keep their voices. This changed: write used to replace the whole script unless replace was false. To start the script over, pass replace: true (only when the person asked for that): the old lines go, the shots that spoke them lose their line, voice and captions, and the answer says how many. Unless put_in_film is false, lines go into a scene: shots there without a voice take lines in order, and each line left over becomes a new shot sized to it. Captions show a line's words until it has a voice. action assign: give one shot (shot_id, or scene + shot; default the shot on screen) one line: the shot speaks that line's voice (or shows its words as a caption until it has one), replacing its own voice; fit: true makes the shot as long as the line. write and assign are one undo step each. To make the voices, call speak next.",
     schema: {
       action: z.enum(["get", "write", "assign"]).describe("get the script, write lines into it, or assign one line to one shot."),
       lines: z
         .array(z.union([z.string(), z.object({ text: z.string().describe("The line."), feeling: z.enum(["neutral", "calm", "warm", "serious", "excited", "playful", "sad", "tense"]).optional().describe("How it's said.") })]))
         .optional()
         .describe("write: your own lines, in order: plain strings or { text, feeling }."),
-      text: z.string().optional().describe("write: a whole script to cut into lines at sentences."),
+      text: z.string().optional().describe("write: a whole script to cut into lines at sentences, up to 100,000 characters at a time (send a longer one in parts: each write adds to the script)."),
       shot_seconds: z.number().min(2).max(40).optional().describe("write with text: join sentences so each line (one shot) is about this many seconds of speech. Horizontal YouTube films: 10 to 18. Vertical reels: leave out (one sentence a shot)."),
-      topic: z.string().optional().describe("write: only a topic: Dinoctor's Claude writes the script."),
+      topic: z.string().optional().describe("write: only a topic, up to 400 characters: a second Claude writes the script, after the person's Allow."),
       seconds: z.number().min(30).max(600).optional().describe("For a topic: how long the film is (default 60)."),
       tone: z.string().optional().describe("For a topic: the tone, like 'funny' or 'calm documentary'."),
       title: z.string().optional().describe("The script's title."),
-      replace: z.boolean().optional().describe("false: add to the script instead of replacing it. Default true."),
+      replace: z.boolean().optional().describe("true: take the whole old script out first, with its voices on the shots (the answer says what went). Default false: the lines are added after the script that is there."),
       put_in_film: z.boolean().optional().describe("false: only keep the lines in the script, don't touch shots. Default true."),
       scene: z.number().int().min(0).optional().describe("write: the scene to put the lines in, index from 0 (default: the scene on screen). assign: with shot, the shot's scene."),
       new_shots: z.boolean().optional().describe("false: leftover lines wait instead of becoming new shots."),
@@ -360,6 +391,8 @@ export const MEDIA = [
       let title = a.title;
       if (a.lines?.length) lines = a.lines.map((l) => (typeof l === "string" ? { text: l } : l));
       else if (a.text?.trim()) {
+        // The engine keeps the first 100,000 characters and dropped the rest without a word (M11).
+        if (a.text.length > MOST_SCRIPT) throw new Error(`That script is ${a.text.length.toLocaleString("en-US")} characters long, and Dinoctor takes up to ${MOST_SCRIPT.toLocaleString("en-US")} at a time. Send it in parts: each write adds to the script.`);
         lines = (await api("POST", "/api/script/split", { text: a.text })).lines.map((l) => ({ text: l.text }));
         // Long YouTube shots: sentences joined until a line is about shot_seconds long, at about 2.6 spoken words a second.
         if (a.shot_seconds) {
@@ -374,8 +407,13 @@ export const MEDIA = [
         }
       }
       else if (a.topic?.trim()) {
+        // A second Claude, on the person's usage, for minutes: never from the box, and only after the person's Allow
+        // (deep check A25, 2026-12-22: it started with no question at all).
+        notInBox(BOX_NO_TOPIC_SCRIPT);
         const samples = await page("media_script_samples");
-        const out = await api("POST", "/api/script/write", { topic: a.topic, seconds: a.seconds ?? 60, tone: a.tone, samples }, 11 * 60 * 1000);
+        const body = { topic: a.topic, seconds: a.seconds ?? 60, tone: a.tone, samples };
+        const approval = await askPerson({ calls: [{ route: "/api/script/write", body }], what: `Write a script about "${a.topic.trim().slice(0, 120)}", about ${body.seconds} seconds long`, service: "Claude (your Claude usage)", count: "1 script", price: "A second Claude writes it with your own Claude usage. It can take a few minutes." });
+        const out = await api("POST", "/api/script/write", { ...body, approval }, 11 * 60 * 1000);
         lines = out.lines;
         title = title || out.title;
       } else throw new Error("Give lines, a text to cut into lines, or a topic for Claude to write about.");
@@ -402,34 +440,42 @@ export const MEDIA = [
   {
     name: "speak",
     description:
-      "Make the voice for script lines with ElevenLabs, with the time of every word, and give it to the shots that speak each line (captions follow the words; shots fit the voice unless fit is false). Spends the person's ElevenLabs characters: the first call (without confirm) returns the cost and what's left; ask, then call again with confirm: true. Default: every line without a voice, in the film's voice. Returns what was made and characters left. For the person's own recording (free), use own_voice.",
+      "Make the voice for script lines with ElevenLabs, with the time of every word, and give it to the shots that speak each line (captions follow the words; shots fit the voice unless fit is false). Spends the person's ElevenLabs characters. Dinoctor shows the person what it is and the price in its own window and waits for their Allow (up to 10 minutes); nothing is spent without it. No confirm or quote needed. A line that has a voice is only made again with again: true. Default: every line without a voice, in the film's voice. Returns what was made and characters left. For the person's own recording (free), use own_voice.",
     schema: {
       lines: z.array(z.string()).optional().describe("Line ids from script with action get. Default: every line without a voice."),
       voice: z.string().optional().describe("An ElevenLabs voice id (voices). Default: the film's voice."),
       model: z.enum(["eleven_multilingual_v2", "eleven_v3", "eleven_flash_v2_5", "eleven_turbo_v2_5"]).optional().describe("Default eleven_multilingual_v2. Flash and turbo cost half."),
-      again: z.boolean().optional().describe("Make the voice again even for lines that have one."),
+      again: z.boolean().optional().describe("Make the voice again even for lines that have one (named in lines or not)."),
       fit: z.boolean().optional().describe("Shots get the voice's length (default true)."),
-      confirm: z.boolean().optional().describe("true only after the person agreed to the cost."),
+      confirm: CONFIRM,
+      quote: QUOTE,
     },
     annotations: PAID,
     run: async (a) => {
       const s = await page("media_script_view");
       const voiceId = a.voice ?? s.voice?.id;
       const chosen = a.lines?.length ? a.lines.map((id) => s.lines.find((l) => l.id === id) ?? (() => { throw new Error(`No script line has the id "${id}". Use script with action get.`); })()) : s.lines.filter((l) => !l.voice || a.again);
-      const todo = chosen.filter((l) => l.text.trim() && (a.again || !l.voice || a.lines?.length));
+      // A line that has its voice already is only made again with again: true, named or not. Named lines were always made
+      // again, so trying a call again after a part of it worked paid for those voices twice (bug L9).
+      const todo = chosen.filter((l) => l.text.trim() && (a.again || !l.voice));
       if (!s.lines.length) throw new Error("The script has no lines yet. Put some in with script, action write, first.");
-      if (!todo.length) return { nothing: true, note: "Every line has a voice already. Use again: true to make them again." };
+      if (!todo.length) return { nothing: true, note: `${a.lines?.length ? "Those lines have" : "Every line has"} a voice already. Use again: true to make them again.` };
       const status = await api("GET", "/api/speak/status");
       if (!status.connected) throw new Error("ElevenLabs isn't connected. The person adds their key in Sound and script.");
       if (!voiceId) throw new Error("Pick a voice first: call voices, then voices with pick, or pass voice.");
-      const cost = await api("POST", "/api/speak/cost", { text: todo.map((l) => l.text).join(" "), model: a.model });
-      if (!a.confirm) return { confirm_needed: true, lines: todo.length, characters: cost.characters, credits: cost.credits, charactersLeft: status.creditsLeft, voice: voiceId, next: "Ask the person if they want to spend this. If yes, call again with confirm: true." };
+      // A voice that isn't an id (a name like "Mark") was only refused after the person had pressed Allow (M8).
+      if (!/^[A-Za-z0-9]{8,64}$/.test(String(voiceId))) throw new Error(`"${String(voiceId).slice(0, 40)}" isn't a voice id. Call voices for the ids.`);
+      const cost = await api("POST", "/api/speak/cost", { lines: todo.map((l) => l.text), model: a.model });
+      const all = s.lines;
+      const bodyOf = (l) => {
+        const i = all.findIndex((x) => x.id === l.id);
+        return { text: l.text, voiceId, feeling: l.feeling, id: l.id, model: a.model, previous: all[i - 1]?.text, next: all[i + 1]?.text };
+      };
+      const approval = await askPerson({ calls: todo.map((l) => ({ route: "/api/speak/line", body: bodyOf(l) })), what: `Make the voice for ${todo.length === 1 ? `the line "${todo[0].text.slice(0, 120)}"` : `${todo.length} script lines`}`, service: `ElevenLabs, voice ${a.voice && a.voice !== s.voice?.id ? a.voice : (s.voice?.name ?? voiceId)}, ${{ eleven_v3: "v3", eleven_flash_v2_5: "Flash", eleven_turbo_v2_5: "Turbo" }[a.model] ?? "Multilingual v2"}`, count: `${todo.length} ${todo.length === 1 ? "line" : "lines"}, ${cost.characters} characters`, price: `About ${cost.characters} ElevenLabs characters.${typeof status.creditsLeft === "number" ? ` You have ${status.creditsLeft} left.` : ""}` });
       if (a.voice && a.voice !== s.voice?.id) await page("media_pick_voice", { id: a.voice });
       const done = [];
-      const all = s.lines;
       for (const l of todo) {
-        const i = all.findIndex((x) => x.id === l.id);
-        const v = await api("POST", "/api/speak/line", { text: l.text, voiceId, feeling: l.feeling, id: l.id, model: a.model, previous: all[i - 1]?.text, next: all[i + 1]?.text }, 3 * 60 * 1000);
+        const v = await api("POST", "/api/speak/line", { ...bodyOf(l), approval }, 3 * 60 * 1000);
         done.push(await page("media_line_voice", { line: l.id, voice: { url: v.url, seconds: v.seconds, words: v.words }, fit: a.fit }));
       }
       const after = await api("GET", "/api/speak/status").catch(() => ({}));
@@ -452,7 +498,7 @@ export const MEDIA = [
     },
     annotations: CHANGE,
     run: async (raw) => {
-      const a = await onShot(raw);
+      const a = await namedShot(raw);
       const file = localFile(a.path, SOUNDISH, "a sound file (MP3, WAV, M4A...)");
       // A wrong shot or line is refused before anything is saved or listened to.
       if (a.shot) await page("get_shot", { id: a.shot });

@@ -6,16 +6,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { ALIAS_TOOLS, TOOLS } from "./tools/index.mjs";
+import { toolCall } from "./connect.mjs";
+import { BOX_INSTRUCTIONS, IN_BOX, INSTRUCTIONS } from "./box.mjs";
 
 export { TOOLS };
 
-const server = new McpServer(
-  { name: "dinoctor", version: "0.2.0" },
-  {
-    instructions:
-      "Dinoctor is a video app where you direct animated videos: a project has scenes, a scene has shots, and a shot has a place, a cast of characters and objects, actions, text, a camera move, lighting and a transition. Before making or changing a video, read directing_guide: it is how Dinoctor's editor directs, and Dinoctor videos follow it unless the person asks otherwise. Start with open_dinoctor, then get_project. Use library to see what each style offers before choosing ids. Name a shot with shot_id, or scene and shot indexes (left out: the shot on screen). After changes, use look_at_shot to see the shot and fix what's wrong. Tools that spend the person's credits return a price first and need confirm: true; always ask the person before confirming.",
-  },
-);
+// The first words an AI reads: the box inside Dinoctor has its own (box.mjs).
+const server = new McpServer({ name: "dinoctor", version: "0.2.0" }, { instructions: IN_BOX ? BOX_INSTRUCTIONS : INSTRUCTIONS });
 
 // Each tool has a name, description, zod input schema, annotations (hints, see tools/hints.mjs) and run, and the read
 // tools a loose output shape. A tool returns either a ready MCP result ({ content: [...] }) or any value, sent as JSON
@@ -23,9 +20,10 @@ const server = new McpServer(
 // Old tool names are registered too, but hidden from the list (tools/index.mjs).
 for (const t of [...TOOLS, ...ALIAS_TOOLS]) {
   const config = { description: t.description, inputSchema: z.looseObject(t.schema), annotations: t.annotations, ...(t.output ? { outputSchema: z.looseObject(t.output) } : {}) };
-  server.registerTool(t.name, config, async (args) => {
+  server.registerTool(t.name, config, async (args, extra) => {
     try {
-      const out = await t.run(args ?? {});
+      // The AI app's cancel reaches a wait for the person's Allow (round 4 audit MED 4).
+      const out = await toolCall.run(extra?.signal, () => t.run(args ?? {}));
       if (out && Array.isArray(out.content)) return out;
       const text = { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out ?? null, null, 1) }] };
       return t.output && out && typeof out === "object" && !Array.isArray(out) ? { ...text, structuredContent: out } : text;
