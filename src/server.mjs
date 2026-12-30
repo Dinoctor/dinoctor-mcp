@@ -12,14 +12,14 @@ import { BOX_INSTRUCTIONS, IN_BOX, INSTRUCTIONS } from "./box.mjs";
 export { TOOLS };
 
 // The first words an AI reads: the box inside Dinoctor has its own (box.mjs).
-const server = new McpServer({ name: "dinoctor", version: "0.2.0" }, { instructions: IN_BOX ? BOX_INSTRUCTIONS : INSTRUCTIONS });
+const server = new McpServer({ name: "dinoctor", title: "Dinoctor", version: "1.0.1" }, { instructions: IN_BOX ? BOX_INSTRUCTIONS : INSTRUCTIONS });
 
 // Each tool has a name, description, zod input schema, annotations (hints, see tools/hints.mjs) and run, and the read
 // tools a loose output shape. A tool returns either a ready MCP result ({ content: [...] }) or any value, sent as JSON
 // text. Unknown arguments are kept (not dropped), so older argument names (like id or shotId for a shot) still work.
 // Old tool names are registered too, but hidden from the list (tools/index.mjs).
 for (const t of [...TOOLS, ...ALIAS_TOOLS]) {
-  const config = { description: t.description, inputSchema: z.looseObject(t.schema), annotations: t.annotations, ...(t.output ? { outputSchema: z.looseObject(t.output) } : {}) };
+  const config = { ...(t.title ? { title: t.title } : {}), description: t.description, inputSchema: z.looseObject(t.schema), annotations: t.annotations, ...(t.output ? { outputSchema: z.looseObject(t.output) } : {}) };
   server.registerTool(t.name, config, async (args, extra) => {
     try {
       // The AI app's cancel reaches a wait for the person's Allow (round 4 audit MED 4).

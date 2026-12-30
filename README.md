@@ -81,7 +81,7 @@ Use one way, not both, or your AI app will see every tool twice.
 
 ### The directing skill in other apps
 
-The skill is a plain file: [skills/dinoctor-director/SKILL.md](skills/dinoctor-director/SKILL.md). In Claude Desktop or claude.ai, zip the `dinoctor-director` folder and upload it as a skill in Settings. In other apps, paste it into the project's rules or instructions.
+The skill is a plain file: [plugin/skills/dinoctor-director/SKILL.md](plugin/skills/dinoctor-director/SKILL.md). In Claude Desktop or claude.ai, zip the `dinoctor-director` folder and upload it as a skill in Settings. In other apps, paste it into the project's rules or instructions.
 
 ## How it finds Dinoctor
 

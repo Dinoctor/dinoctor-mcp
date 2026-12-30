@@ -101,7 +101,7 @@ export const EDIT = [
     name: "remove",
     description: `Remove a shot (shot_id, or scene + shot) or a whole scene (scene alone, or its id). A scene's only shot can't be removed alone (remove the scene), and the last scene can't go. ${UNDO} Returns { done }. To take a person or object out of a shot, use set_cast with op remove.`,
     schema: SHOT_OR_SCENE,
-    annotations: CHANGE,
+    annotations: REPLACE,
     run: async (a) => page("remove", { id: await shotOrScene(a) }),
   },
   {

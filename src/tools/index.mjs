@@ -7,8 +7,13 @@ import { SEE } from "./see.mjs";
 import { MEDIA } from "./media.mjs";
 import { STYLES } from "./styles.mjs";
 import { MORE } from "./more.mjs";
+import { TITLES } from "./titles.mjs";
 
-export const TOOLS = [...CORE, ...EDIT, ...SEE, ...MEDIA, ...STYLES, ...MORE];
+// Each tool gets its human title (titles.mjs), also inside its annotations, as AI apps read either place.
+export const TOOLS = [...CORE, ...EDIT, ...SEE, ...MEDIA, ...STYLES, ...MORE].map((t) => {
+  const title = TITLES[t.name];
+  return title ? { ...t, title, annotations: { title, ...t.annotations } } : t;
+});
 
 // Old tool name -> [new tool, how its arguments change]. Version 0.2 merged look-alike tools and gave short names a
 // verb. Saved prompts and older skills still call the old names, so they keep working until the next version.

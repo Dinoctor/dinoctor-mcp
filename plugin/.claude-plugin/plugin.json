@@ -1,0 +1,34 @@
+{
+  "name": "dinoctor",
+  "displayName": "Dinoctor",
+  "version": "1.0.1",
+  "description": "Direct animated videos in the free Dinoctor app on your computer: scenes, shots, cast, camera, light, text, voice, music and render. Includes a directing skill so Claude makes well-paced videos.",
+  "author": {
+    "name": "Dinoctor (FERILAB LLC)",
+    "email": "admin@dinoctor.com",
+    "url": "https://dinoctor.com"
+  },
+  "homepage": "https://dinoctor.com/claude",
+  "repository": "https://github.com/Dinoctor/dinoctor-mcp",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "animation",
+    "video-editing",
+    "storyboard",
+    "explainer",
+    "documentary"
+  ],
+  "icon": "./icon.png",
+  "documentationUrl": "https://dinoctor.com/claude",
+  "supportUrl": "https://github.com/Dinoctor/dinoctor-mcp/issues",
+  "privacyPolicyUrl": "https://dinoctor.com/privacy",
+  "termsOfServiceUrl": "https://dinoctor.com/terms",
+  "network": {
+    "hosts": [
+      "127.0.0.1",
+      "localhost",
+      "registry.npmjs.org"
+    ]
+  }
+}

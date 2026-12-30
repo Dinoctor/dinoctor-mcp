@@ -8,7 +8,7 @@ import path from "node:path";
 import { z } from "zod";
 import { BOX_NO_TOPIC_SCRIPT, notInBox } from "../box.mjs";
 import { api, askPerson, enginePort, page } from "../connect.mjs";
-import { CHANGE, PAID, READ, SET } from "./hints.mjs";
+import { CHANGE, PAID, PAID_REPLACE, READ, READ_OUTSIDE, SET, SET_OUTSIDE } from "./hints.mjs";
 import { SHOT_ARGS, shotIdOf, withoutShot } from "./shot.mjs";
 
 // The most script text the engine cuts into lines at once (scripts/script-gen.mjs keeps the first 100,000 characters).
@@ -151,7 +151,7 @@ export const MEDIA = [
     description:
       "Read-only check of the paid services Dinoctor can use and what's left: Higgsfield (pictures: signed in, credits, any job running), ElevenLabs (voices: connected, plan, characters left) and whether Claude Code is here (for writing scripts). Call it before paid tools to see if they will work. sign_in: true opens the person's browser to sign in to Higgsfield themselves.",
     schema: { sign_in: z.boolean().optional().describe("true: open the person's browser at the Higgsfield sign-in page. Only when they asked to sign in.") },
-    annotations: READ,
+    annotations: READ_OUTSIDE,
     run: async (a) => {
       if (a.sign_in) await api("POST", "/api/generate/login", {});
       const [hf, voice, hello, gen] = await Promise.all([
@@ -237,7 +237,7 @@ export const MEDIA = [
       ...SHOT_ARGS,
       replace: placeSchema.replace,
     },
-    annotations: PAID,
+    annotations: PAID_REPLACE,
     run: async (raw) => {
       const a = await onShot(raw);
       const { pictures } = await api("GET", "/api/generate/list");
@@ -425,7 +425,7 @@ export const MEDIA = [
     description:
       "List the ElevenLabs voices in the person's own account (id, name, what it sounds like), read-only. With pick: a voice id becomes the film's voice for speak (one undo step). Needs ElevenLabs connected (see generator_account). Making voices costs characters: that's speak.",
     schema: { pick: z.string().optional().describe("A voice id from the list to make it the film's voice.") },
-    annotations: SET,
+    annotations: SET_OUTSIDE,
     run: async (a) => {
       const list = await api("GET", "/api/speak/voices");
       const voices = Array.isArray(list) ? list : list.voices ?? [];

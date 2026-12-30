@@ -10,6 +10,10 @@ await client.connect(new StdioClientTransport({ command: process.execPath, args:
 const { tools } = await client.listTools();
 console.log(`${tools.length} tools: ${tools.map((t) => t.name).join(", ")}`);
 if (tools.length < 45) throw new Error("Expected about 55 tools.");
+// Directory rule: every tool has a title and says whether it only reads or may destroy something.
+const bad = tools.filter((t) => !t.title || typeof t.annotations?.readOnlyHint !== "boolean" || typeof t.annotations?.destructiveHint !== "boolean");
+if (bad.length) throw new Error(`Tools missing a title or hints: ${bad.map((t) => t.name).join(", ")}`);
+console.log("Every tool has a title, readOnlyHint and destructiveHint.");
 for (const call of process.argv.slice(2)) {
   const [name, json] = call.split("::");
   const r = await client.callTool({ name, arguments: json ? JSON.parse(json) : {} });

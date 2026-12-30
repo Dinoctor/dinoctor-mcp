@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "dinoctor",
-      "source": "./",
+      "source": "./plugin",
       "description": "Direct animated videos in the free Dinoctor app: MCP server plus a directing skill."
     }
   ]
